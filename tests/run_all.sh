@@ -58,6 +58,10 @@ fi
 
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Reports go next to the scripts, or to PBCF_REPORT_DIR. A shared install is often
+# read-only, so fall back to the current directory.
+REPORT_DIR="${PBCF_REPORT_DIR:-$HERE}"
+[ -d "$REPORT_DIR" ] && [ -w "$REPORT_DIR" ] || REPORT_DIR="$PWD"
 
 LABEL="${1:-}"
 JOBS="${2:-4,8,16,32}"
@@ -168,7 +172,7 @@ if [ -f "$MERGELIST" ]; then
     fi
     _run merge bash "$HERE/run_tests_merge.sh" --label "$LABEL" \
         --jobs "$JOBS" --region "${REGION:-1}" --p_len "$PLEN" --nfiles "$NFILES" \
-        --out "$HERE/merge_run_${LABEL}"
+        --out "$REPORT_DIR/merge_run_${LABEL}"
 else
     echo "SKIPPED — no merge fixture at $MERGELIST"
     echo "  Build one first (needs the 1000G chr1 genotypes file):"
@@ -188,7 +192,7 @@ echo
 echo "  Reports to send back:"
 for r in "test_report_${LABEL}.md" "regression_report_${LABEL}.md" \
          "benchmark_report_${LABEL}.md" "merge_report_${LABEL}.md"; do
-    [ -f "$HERE/$r" ] && printf '    %s\n' "$HERE/$r"
+    [ -f "$REPORT_DIR/$r" ] && printf '    %s\n' "$REPORT_DIR/$r"
 done
 echo "  finished: $(date '+%Y-%m-%d %H:%M:%S')"
 

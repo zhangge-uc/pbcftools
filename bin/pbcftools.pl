@@ -31,7 +31,7 @@ BEGIN {
 use PBCFTools::ArgParser qw(scan_command_argv);
 use PBCFTools::Helpers;
 
-our $VERSION = '1.0.1';
+our $VERSION = '1.0.2';
 
 # show pbcftools version if it is the first argument
 # `--version` at other position is passed through to bcftools 
@@ -578,14 +578,14 @@ my %CMD_MODE = (
     # knowing. It was also the one command with a known parallel failure on a
     # supported bcftools (1.19: serial succeeds, parallel exits non-zero). Trading a
     # modest speedup for the removal of both the special cases and the defect is the
-    # better bargain; see KNOWN_ISSUES.md.
+    # better bargain; see Limitations in README.md.
     'isec'      => 'incompatible',
     # cnv also runs SERIALLY by choice. It writes a DIRECTORY of sample-named files
     # (summary.tab, dat.<s>.tab, cn.<s>.tab, plot.<s>.py) whose names carry no contig,
     # so a parallel run had to give each contig its own subdirectory -- a layout that
     # differs from serial by design, and an entire third output kind ('dir') with its
     # own publication, path-rebinding and rerun rules. Removing it removes a surprise
-    # as well as the machinery; see KNOWN_ISSUES.md.
+    # as well as the machinery; see Limitations in README.md.
     'cnv'       => 'incompatible',
     'sort'      => 'incompatible',
     'index'     => 'incompatible',
@@ -806,12 +806,11 @@ my %STDOUT_CMD = map { $_ => 1 } qw(stats roh cnv);
 $is_vcf = 0 if $STDOUT_CMD{lc($command)};
 
 # INVARIANT K (output kind): the SHAPE of a command's output — 'vcf' (assembled by
-# concat), 'text' (assembled by append) or 'dir' (one subdirectory per contig) —
+# concat) or 'text' (assembled by append) —
 # is resolved HERE, once, and every consumer uses this answer. The rule is
 # genuinely per-subcommand and cannot be inferred from -O or the filename alone:
 #   csq -Ot  -> text, despite a .vcf.gz name
-#   isec     -> text for EVERY -O, unless -w/--write is given
-#   cnv      -> a DIRECTORY, always
+#   (isec and cnv have their own rules, but both run serially and never get here)
 #   query    -> text in bcftools, ALWAYS. pbcftools does not yet model that: the
 #               extension heuristic still infers 'vcf' from a .vcf/.bcf output name
 #               and the run is then REFUSED ("Query command cannot output VCF/BCF
@@ -1414,12 +1413,6 @@ if ($n == 0) {
 # created before splitting so the passthrough leaves nothing behind. This also
 # means a single chunk never needs `plot-vcfstats -m` for 'stats' (which rejects a
 # lone input) or a concat/merge of one file.
-# INVARIANT K: a 'dir'-kind output must NOT take this shortcut. bcftools cnv writes
-# sample-named files FLAT into -o, whereas the parallel path writes one
-# subdirectory per contig — a structurally different layout at the same path. A
-# restricted rerun (e.g. `-r 1` over a directory built by a full run) therefore
-# dropped flat files on top of stale per-contig directories and exited 0. With one
-# chunk the parallel path costs nothing and keeps the layout consistent.
 if ($n == 1) {
     remove_tree($pdir) if -d $pdir;   # $pdir is always a dir we created (temp, or a nonce child of --p_dir)
     exit(_bcftools_passthrough($orig_bcftools_args, $ofile, $command,
@@ -3558,7 +3551,8 @@ pbcftools - Parallelized BCFtools wrapper
                           capped at the chunk count, for local;
                           required for lsf/slurm)
     --p_len  <str>        Region chunk size (default: 10MB)
-    --p_dir  <dir>        Temp directory (default: system temp)
+    --p_dir  <dir>        Temp directory (default: system temp). Required for
+                          lsf/slurm: a directory the compute nodes can also see
     --p_pre  <str>        Job name prefix (default: pbcf)
 
     --p_ref  <37|38|hg19|hg38>  Built-in human chromosome sizes (fallback)
@@ -3576,7 +3570,9 @@ pbcftools - Parallelized BCFtools wrapper
     --p_mem    <str>      Memory per job (default: 8GB)
     --p_cpu    <int>      CPUs per job (default: 1)
     --p_int    <int>      Poll interval in seconds (default: 10)
-    --p_try    <int>      Max retries per job (default: 3)
+    --p_try    <int>      Max attempts per job, including the first (default: 3)
+    --p_mem_inc <int>     % memory increase per retry (default: 50)
+    --p_wal_inc <int>     % wall-time increase per retry (default: 50)
 
     --p_queue  <str>      Queue/partition (LSF bsub -q; Slurm --partition)
     --p_account <str>     Project/account (LSF bsub -P; Slurm --account)
@@ -3586,16 +3582,18 @@ pbcftools - Parallelized BCFtools wrapper
     # Local: 12 workers, 10MB chunks
     pbcftools query -f '%CHROM\t%POS\n' input.vcf.gz -o out.tsv --p_jobs 12 --p_len 10MB
 
-    # Plugin (options after --); `plugin fill-tags` also works. Runs unparallelized
-    # in v1.0 -- see KNOWN_ISSUES KI-8.
+    # Plugin (options after --); `plugin fill-tags` also works. Usually runs
+    # unparallelized; see Limitations in README.md.
     pbcftools +fill-tags input.vcf.gz -o out.vcf.gz -Oz --p_jobs 8 -- -t AN,AC,AF
 
     # LSF cluster: 500 concurrent jobs, 5MB chunks
     pbcftools view -S samples.txt input.vcf.gz -o out.vcf.gz \
-        --p_mode lsf --p_jobs 500 --p_len 5MB --p_wal 2h --p_mem 16GB [--p_queue Q --p_account P]
+        --p_mode lsf --p_dir /shared/scratch/run1 \
+        --p_jobs 500 --p_len 5MB --p_wal 2h --p_mem 16GB [--p_queue Q --p_account P]
 
     # Slurm cluster
     pbcftools norm -m -both input.vcf.gz -o out.vcf.gz \
-        --p_mode slurm --p_jobs 100 --p_len 5MB --p_wal 2h --p_mem 16GB
+        --p_mode slurm --p_dir /shared/scratch/run2 \
+        --p_jobs 100 --p_len 5MB --p_wal 2h --p_mem 16GB
 
 =cut

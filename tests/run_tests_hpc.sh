@@ -52,7 +52,8 @@ PBCF="perl $SCRIPT_DIR/../bin/pbcftools.pl"
 SITES="$SCRIPT_DIR/data/ALL.wgs.phase3_shapeit2_mvncall_integrated_v5c.20130502.sites.vcf.gz"
 GENO_CHR1="$SCRIPT_DIR/data/ALL.chr1.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz"
 GENO="$GENO_CHR1"
-OUTDIR="$SCRIPT_DIR/tmp_hpc_$$"     # under tests/ -> shared FS on HPC
+OUTROOT="$SCRIPT_DIR"               # under tests/ -> shared FS on HPC
+[ -w "$SCRIPT_DIR" ] || OUTROOT="$PWD"             # read-only install: run from a shared directory
 PLEN="10MB"
 
 # Backend + cluster options
@@ -63,6 +64,7 @@ JOB_LEVELS=(50)            # concurrent scheduler jobs to sweep (--jobs N[,N,...
 PWAL="1h"
 PMEM="8GB"
 PCPU=""      # CPUs per scheduler job; empty = pbcftools default (1)
+PTRY=""      # attempts per job; empty = pbcftools default (3, with more memory and time each)
 PQUEUE=""
 PACCT=""
 
@@ -93,6 +95,7 @@ while [[ $# -gt 0 ]]; do
         --p_wal)      PWAL="$2"; shift 2 ;;
         --p_mem)      PMEM="$2"; shift 2 ;;
         --p_cpu)      PCPU="$2"; shift 2 ;;
+        --p_try)      PTRY="$2"; shift 2 ;;
         --p_queue)    PQUEUE="$2"; shift 2 ;;
         --p_account)  PACCT="$2"; shift 2 ;;
         --label)     LABEL="$2"; shift 2 ;;
@@ -104,7 +107,11 @@ done
 # Platform label -> DISTINGUISHABLE report filename (by platform AND scheduler),
 # so outputs uploaded to one place never collide. Same convention as run_tests.sh.
 LABEL="${LABEL:-$(hostname 2>/dev/null || uname -s)}"
-REPORT="$SCRIPT_DIR/test_report_${LABEL}_${PMODE}.md"
+# Reports go next to the scripts, or to PBCF_REPORT_DIR. A shared install is often
+# read-only, so fall back to the current directory.
+REPORT_DIR="${PBCF_REPORT_DIR:-$SCRIPT_DIR}"
+[ -d "$REPORT_DIR" ] && [ -w "$REPORT_DIR" ] || REPORT_DIR="$PWD"
+REPORT="$REPORT_DIR/test_report_${LABEL}_${PMODE}.md"
 
 # Portable platform / hardware capture (shared with run_tests.sh / run_regression.sh).
 first_nonempty() { local v; for v in "$@"; do v="$(printf '%s' "$v" | xargs 2>/dev/null)"; [ -n "$v" ] && { printf '%s' "$v"; return; }; done; printf '?'; }
@@ -164,6 +171,7 @@ _backend() {   # _backend <chunk-size>
     if [ "$PMODE" != "local" ]; then
         out="$out --p_wal $PWAL --p_mem $PMEM"
         [ -n "$PCPU" ]   && out="$out --p_cpu $PCPU"
+        [ -n "$PTRY" ]   && out="$out --p_try $PTRY"
         [ -n "$PQUEUE" ] && out="$out --p_queue $PQUEUE"
         [ -n "$PACCT" ]  && out="$out --p_account $PACCT"
     fi
@@ -188,7 +196,7 @@ fi
 [ -e "$SITES" ] || { echo "ERROR: sites file not found: $SITES"; echo "  Sync the 1000G data into tests/data/ (see README)."; exit 2; }
 [ -e "$SITES.csi" ] || bcftools index "$SITES"
 
-mkdir -p "$OUTDIR"
+OUTDIR="$(mktemp -d "$OUTROOT/tmp_hpc_XXXXXX")" || { echo "ERROR: cannot create a working directory in $OUTROOT" >&2; exit 2; }
 declare -A RESULTS
 TOTAL_PASS=0; TOTAL_FAIL=0
 declare -a ALL_TESTS
@@ -409,8 +417,13 @@ for j in "${JOB_LEVELS[@]}"; do JOB_HEADER+=" | ${j}-job (s) | ${j}x"; JOB_SEP+=
     done
     echo "$row | $agg |"
   done
-} > "$REPORT"
+} | cat > "$REPORT.$$"    # cat's status catches a write that fails partway
+REPORT_RC=${PIPESTATUS[1]}
 
-echo ""; echo "Report written to: $REPORT"
+echo ""
+# Replace an earlier report only once the new one is complete.
+if [ "$REPORT_RC" = 0 ] && mv -f "$REPORT.$$" "$REPORT"; then echo "Report written to: $REPORT"
+else rm -f "$REPORT.$$"; echo "ERROR: could not write the report: $REPORT" >&2; REPORT_RC=1; fi
 rm -rf "$OUTDIR"
-exit $TOTAL_FAIL
+[ "$TOTAL_FAIL" = 0 ] || exit "$TOTAL_FAIL"
+exit "$REPORT_RC"

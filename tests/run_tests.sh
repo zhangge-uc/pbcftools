@@ -478,10 +478,14 @@ printf '%s: %d passed, %d failed%s\n' "$PBCF_LABEL" "$PASS" "$FAIL" \
 # for both on zlab2 and one HPC, and with one name the second silently overwrote the
 # first — losing the correctness report the tester was asked to send back. The naming
 # now matches the other scripts: <kind>_report_<label>.md.
+# Reports go next to the scripts, or to PBCF_REPORT_DIR. A shared install is often
+# read-only, so fall back to the current directory.
+REPORT_DIR="${PBCF_REPORT_DIR:-$SCRIPT_DIR}"
+[ -d "$REPORT_DIR" ] && [ -w "$REPORT_DIR" ] || REPORT_DIR="$PWD"
 if _selected benchmark; then
-    REPORT="$SCRIPT_DIR/benchmark_report_${PBCF_LABEL}.md"
+    REPORT="$REPORT_DIR/benchmark_report_${PBCF_LABEL}.md"
 else
-    REPORT="$SCRIPT_DIR/test_report_${PBCF_LABEL}.md"
+    REPORT="$REPORT_DIR/test_report_${PBCF_LABEL}.md"
 fi
 {
     echo "# pbcftools test report — $PBCF_LABEL"
@@ -525,8 +529,11 @@ fi
     echo "| result | test |"
     echo "|---|---|"
     for r in "${RESULTS[@]}"; do printf '| %s | %s |\n' "${r%%|*}" "${r#*|}"; done
-} > "$REPORT"
-echo "Report: $REPORT"
+} | cat > "$REPORT.$$"    # cat's status catches a write that fails partway
+REPORT_RC=${PIPESTATUS[1]}
+# Replace an earlier report only once the new one is complete.
+if [ "$REPORT_RC" = 0 ] && mv -f "$REPORT.$$" "$REPORT"; then echo "Report: $REPORT"
+else rm -f "$REPORT.$$"; echo "ERROR: could not write the report: $REPORT" >&2; REPORT_RC=1; fi
 if [ "$PBCF_KEEP" = 1 ]; then
     # --keep is useless without this: the working directory is an mktemp name, so a
     # user who asked to keep the outputs previously had to guess which
@@ -536,4 +543,4 @@ if [ "$PBCF_KEEP" = 1 ]; then
     echo "         <test>.*         what pbcftools produced, same name"
     echo "         logs/            stdout+stderr of both sides, per test"
 fi
-[ "$FAIL" = 0 ] || exit 1
+[ "$FAIL" = 0 ] && [ "$REPORT_RC" = 0 ] || exit 1

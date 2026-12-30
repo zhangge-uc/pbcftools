@@ -317,7 +317,11 @@ fi
 # a report written there would vanish immediately (it only survived on macOS,
 # where the default TMPDIR is not auto-purged the same way).
 LEVEL_LABEL=$([ "$PMODE" = "local" ] && echo "workers" || echo "concurrent jobs")
-REPORT="$SCRIPT_DIR/merge_report_${LABEL}.md"
+# Reports go next to the scripts, or to PBCF_REPORT_DIR. A shared install is often
+# read-only, so fall back to the current directory.
+REPORT_DIR="${PBCF_REPORT_DIR:-$SCRIPT_DIR}"
+[ -d "$REPORT_DIR" ] && [ -w "$REPORT_DIR" ] || REPORT_DIR="$PWD"
+REPORT="$REPORT_DIR/merge_report_${LABEL}.md"
 {
   echo "# pbcftools merge test — $LABEL"
   echo
@@ -353,9 +357,13 @@ REPORT="$SCRIPT_DIR/merge_report_${LABEL}.md"
     echo "Each job requests 1 CPU, but a scheduler may charge more cores to satisfy"
     echo "--p_mem (cores = max(--p_cpu, ceil(--p_mem / mem-per-core)))."
   fi
-} > "$REPORT"
-echo "  report   : $REPORT"
+} | cat > "$REPORT.$$"    # cat's status catches a write that fails partway
+REPORT_RC=${PIPESTATUS[1]}
+# Replace an earlier report only once the new one is complete.
+if [ "$REPORT_RC" = 0 ] && mv -f "$REPORT.$$" "$REPORT"; then echo "  report   : $REPORT"
+else rm -f "$REPORT.$$"; echo "ERROR: could not write the report: $REPORT" >&2; REPORT_RC=1; fi
 [ "$KEEP" = 1 ] && echo "  outputs  : $OUT"
 
 if [ "$KEEP" = 0 ]; then rm -rf "$OUT"; fi
-exit $WORST_RC
+[ "$WORST_RC" = 0 ] || exit "$WORST_RC"
+exit "$REPORT_RC"

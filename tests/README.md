@@ -124,7 +124,7 @@ This exists because the earlier cross-platform runs used `--p_len 1M` for both. 
 chr1 that is ~249 chunks, and for the sites file each chunk re-opened a 1.9 GB file
 and index-seeked: parallel time came out inversely proportional to job count with a
 constant product (~260 core-seconds at every level, on every machine from an M2 to a
-96-core Xeon), i.e. the measurement was of fixed per-chunk cost, not of parallelism.
+96-thread Xeon), i.e. the measurement was of fixed per-chunk cost, not of parallelism.
 
 ## Scratch space — `/tmp` is often far too small
 

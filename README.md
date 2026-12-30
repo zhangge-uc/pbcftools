@@ -1,5 +1,7 @@
 # pbcftools
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21780361.svg)](https://doi.org/10.5281/zenodo.21780361)
+
 **Parallelized bcftools wrapper for high-throughput variant processing.**
 
 `pbcftools` runs most `bcftools` commands faster by splitting the genome into
@@ -30,7 +32,7 @@ regions.
 
 ### Requirements
 
-- **Perl** ≥ 5.16 (tested on 5.34–5.40). No Perl threads needed.
+- **Perl** ≥ 5.16 (tested on 5.28–5.40). No Perl threads needed.
 - **bcftools** ≥ 1.15 in `$PATH` (tested on 1.21–1.24). 1.15 is the floor because
   pbcftools uses `--regions-overlap`.
 - **`Parallel::ForkManager`** — the one non-core Perl module.
@@ -67,23 +69,26 @@ cd pbcftools
 perl bin/pbcftools.pl --help
 ```
 
-No compilation. The script finds its modules relative to `bin/`.
+No compilation. The script finds its modules relative to `bin/`, so do not symlink
+`pbcftools.pl` onto your `PATH`: add `bin/` itself, or use a small wrapper script.
+For a shared cluster install, [`contrib/pbcftools.lua`](contrib/pbcftools.lua) is an
+example Lmod modulefile to adapt.
 
 ### Platform support
 
 | Platform | Notes |
 |---|---|
-| Linux x86_64 | Fedora 40 (Xeon Gold 6248R, 96 cores); RHEL 9.8 (Xeon 6517P, 64 cores) |
+| Linux x86_64 | Fedora 40 (Xeon Gold 6248R, 48 cores / 96 threads); RHEL 9.8 (Xeon 6517P, 64 logical CPUs) |
 | macOS (Apple Silicon) | macOS 26.4.1, M2 (8 cores); deps via Homebrew |
-| WSL2 (Windows) | Ubuntu 26.04 LTS, Core i7-12700 (20 cores) |
+| WSL2 (Windows) | Ubuntu 26.04 LTS, Core i7-12700 (12 cores / 20 threads) |
 | HPC — LSF | `--p_mode lsf`; validated on a production LSF cluster |
 | HPC — Slurm | `--p_mode slurm`; validated on an NSF ACCESS Slurm cluster |
 
-Validated on four machines with bcftools 1.21–1.24 and Perl 5.34–5.40. On every one
-the self-contained suites passed — **22/22** command comparisons and **132/132**
-failure-handling checks — and every real-data workload matched serial output at every
-concurrency setting, as did **33 live comparisons** on each cluster backend. Only the
-achievable speed varied.
+Validated with bcftools 1.21–1.24 and Perl 5.28–5.40. The self-contained suites — 22
+command comparisons and 131 failure-handling checks — ran on five machines with no
+failures; a few checks are skipped where they do not apply. On the four used for benchmarking, every real-data workload also matched serial
+output at every concurrency setting, as did **33 live comparisons** on each cluster
+backend. Only the achievable speed varied.
 
 ## Quick Start
 
@@ -127,7 +132,7 @@ Two rules cover most cases:
    one second in process start-up and an index seek. If a parallel run is *slower*
    than serial, the ranges are too small — raise `--p_len` before adding jobs.
 2. **Don't over-subscribe.** Speed peaks near the physical core count and then
-   declines: a 100-file merge on the 20-core workstation reached 4.4× at 16 workers
+   declines: a 100-file merge on the 12-core workstation reached 4.4× at 16 workers
    but fell to 3.4× at 32. On shared machines, leave headroom for others.
 
 ### Temporary space
@@ -154,7 +159,7 @@ the submit host and the compute nodes.
 ## Supported Commands
 
 **Region-parallel** — split into ranges, run concurrently, concatenate. Speedups are
-measured on the 96-core server (see [Benchmark Results](#benchmark-results)):
+measured on the 48-core server (see [Benchmark Results](#benchmark-results)):
 
 | Command | Description | @16 | @32 |
 |---|---|---:|---:|
@@ -178,7 +183,7 @@ repaid. Parallelize it only for large call sets.
 
 | Command | Description | Measured |
 |---|---|---|
-| `merge` | Merge multiple VCF/BCF files (`-l`/`--file-list`, or positional) | **19.2×** on the 96-core server; **14.8×** on an LSF cluster |
+| `merge` | Merge multiple VCF/BCF files (`-l`/`--file-list`, or positional) | **19.2×** on the 48-core server; **14.8×** on an LSF cluster |
 
 Merging carries enough work per record that range size barely matters — varying
 `--p_len` twenty-five-fold changed the result by under 4% — so the default is fine and
@@ -203,7 +208,9 @@ divisible in principle but reads BAM/CRAM rather than VCF, so it is left for a l
 release. pbcftools runs all of these directly and the output is identical to
 `bcftools`; only the speed-up is absent.
 
-An unrecognized *command* or a plugin outside the names above is **refused**, not
+`+fill-tags` is also accepted, and usually runs serially (see [Limitations](#limitations)).
+
+An unrecognized *command* or plugin is normally **refused**, not
 passed through — pbcftools will not guess at a splitting strategy it has not verified.
 For a plugin it does not know, call `bcftools` directly.
 
@@ -244,7 +251,7 @@ Cluster options (LSF / Slurm):
   --p_mem     <str>     Memory per job (default: 8GB)
   --p_cpu     <int>     CPUs per job (default: 1)
   --p_int     <int>     Poll interval, seconds (default: 10)
-  --p_try     <int>     Max retries per failed job (default: 3)
+  --p_try     <int>     Max attempts per job, including the first (default: 3)
   --p_mem_inc <int>     % memory increase per retry (default: 50)
   --p_wal_inc <int>     % wall-time increase per retry (default: 50)
   --p_queue   <str>     Queue / partition
@@ -329,8 +336,9 @@ bash tests/run_all.sh mylabel                         # all local suites, in ord
 ```
 
 Pass a platform label so each suite writes its own `tests/*_report_<label>.md` rather
-than overwriting a shared name — useful when comparing machines. The benchmark and
-merge reports also record the host, CPU, RAM and OS.
+than overwriting a shared name — useful when comparing machines. Set `PBCF_REPORT_DIR`
+to write reports elsewhere; if the install is read-only they go to the current directory. The
+safety report also records the host, CPU, RAM and OS.
 
 ## Benchmark Results
 
@@ -339,7 +347,7 @@ chromosome 1 genotypes for 2,504 samples (6.5M variants), using 10 Mb ranges for
 sites-only work and 1 Mb for genotypes. Every comparison below produced records
 identical to serial `bcftools`.
 
-96-core server (Xeon Gold 6248R, Fedora 40, bcftools 1.22):
+48-core (96-thread) server (Xeon Gold 6248R, Fedora 40, bcftools 1.22):
 
 | Operation | Output | Serial (s) | @4 | @8 | @16 | @32 | @64 |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -355,7 +363,7 @@ identical to serial `bcftools`.
 | `query` genotypes | text | 941.2 | 3.22× | 5.77× | 9.64× | 12.20× | 13.71× |
 | `query` sites | text | 104.7 | 1.06× | 1.79× | 2.72× | 3.69× | 4.47× |
 
-Smaller machines reach lower ceilings, set by their core count: the 20-core
+Smaller machines reach lower ceilings, set by their core count: the 12-core
 Windows/WSL2 workstation peaked near 7×, the 8-core Apple M2 laptop near 5×. Both
 flatten once the number of concurrent ranges approaches the core count.
 
@@ -364,8 +372,8 @@ flatten once the number of concurrent ranges approaches the core count.
 
 | Machine | Serial | Best | At |
 |---|---:|---:|---|
-| 96-core Linux server | 2868.9 s | **19.2×** | 64 workers |
-| 20-core WSL2 workstation | 1711.8 s | 4.4× | 16 workers |
+| 48-core Linux server | 2868.9 s | **19.2×** | 64 workers |
+| 12-core WSL2 workstation | 1711.8 s | 4.4× | 16 workers |
 | 8-core Apple M2 laptop | 1256.5 s | 2.4× | 16 workers |
 | LSF cluster | 2117.6 s | **14.8×** | 256 jobs |
 
@@ -375,9 +383,10 @@ machine has cores.
 **How to read these numbers.** All timings are single runs, serial first and then
 parallel, without clearing the file-system cache, so they are somewhat optimistic and
 describe the shape of the scaling rather than a guarantee for other storage.
-Automatic indexing of the assembled output was disabled (`--p_index 0`), because
-serial `bcftools` does not write an index unless asked; with it enabled, expect a
-fixed single-core cost on top.
+In the first table, automatic indexing of the assembled output was disabled
+(`--p_index 0`), because serial `bcftools` does not write an index unless asked. The
+merge times do include it (59 s of the 150 s on the server) although the serial times do
+not, so they understate the gain from dividing the work.
 
 ## Limitations
 
@@ -387,10 +396,14 @@ by choice: parallelizing them meant reproducing details of how `bcftools` reads 
 options, which is fragile. In every case the output is identical to `bcftools`; only
 the speed-up is absent.
 
-**Plugins run serially.** `+fill-tags` is accepted and correct, but pbcftools works
+**`-R`/`--regions-file` runs serially.** Regions given inline with `-r` are divided;
+a command that reads them from a file is passed to `bcftools` unchanged.
+
+**Plugins usually run serially.** `+fill-tags` is accepted and correct, but pbcftools works
 out how many arguments an option takes by reading the command's own help, and a
-plugin's help lists only the plugin's own options. Rather than guess, it declines to
-divide the work.
+plugin's help lists only the plugin's own options. When it cannot tell, it declines
+to divide the work rather than guess (`-Oz` runs serially; `-O z` is divided). The
+records are the same either way.
 
 **The gain depends on the work per record.** Operations writing compressed VCF, or
 computing something per sample, gain most. Extracting a few text fields from a
@@ -399,7 +412,7 @@ splitting is not repaid at all.
 
 **Range size matters in both directions.** Ranges must be big enough that real work
 outweighs process start-up, and numerous enough to keep your cores busy — dividing a
-whole genome into 100 Mb ranges gives only ~31 pieces, which cannot fill 64 cores.
+whole genome into 100 Mb ranges gives only ~31 pieces, which cannot occupy 64 workers.
 pbcftools prints both the range size and the piece count so a mismatch is visible.
 
 **Scratch space.** Assembly needs room for roughly a second copy of the output, and
@@ -411,9 +424,9 @@ space](#temporary-space).
 `-Na` means `-N -a` and runs fine serially — but the rewritten form is rejected, so
 this is one spelling that works under `bcftools` and fails under `pbcftools`. On 1.24
 `-N` takes an optional argument and both forms fail. Either way pbcftools stops rather
-than producing wrong output. Write `-N -a` to avoid it; a fix is scheduled.
+than producing wrong output. Write `-N -a` to avoid it; a fix is planned.
 
-**Tested range.** Linux, macOS and WSL2, with `bcftools` 1.21–1.24 and Perl 5.34–5.40.
+**Tested range.** Linux, macOS and WSL2, with `bcftools` 1.21–1.24 and Perl 5.28–5.40.
 Older `bcftools` back to 1.15 should work but has not been exercised.
 
 Please report anything you hit through GitHub Issues.
@@ -439,6 +452,8 @@ tests/
     make_merge_fixture.sh     # Builds the merge fixture from 1000 Genomes chr1
     common.sh                 # Shared option parsing and output comparison
     tests.cmd                 # The workload manifest every harness reads
+contrib/
+    pbcftools.lua             # Example Lmod modulefile for a shared install
 ```
 
 ## How It Works

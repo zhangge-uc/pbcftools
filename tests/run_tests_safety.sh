@@ -20,7 +20,10 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PBCF="$SCRIPT_DIR/../bin/pbcftools.pl"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/pbcf_regress.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/pbcf_regress.XXXXXX")" || { echo "ERROR: cannot create a working directory" >&2; exit 2; }
+# T126 and T128 need a second filesystem and use a temporary folder in one of these.
+# PBCF_NO_SHM=1 skips both, for machines where nothing may be written there.
+SHM_DIRS="/dev/shm /run/shm"; [ -z "${PBCF_NO_SHM:-}" ] || SHM_DIRS=""
 trap 'rm -rf "$WORK"' EXIT
 
 # Args: a platform label (positional, or --label NAME as in the other scripts) and
@@ -48,7 +51,11 @@ if [ "$LABEL_GIVEN" = 0 ]; then
     echo "          bash tests/run_tests_safety.sh <host>"
     echo
 fi
-REPORT="$SCRIPT_DIR/regression_report_${LABEL}.md"
+# Reports go next to the scripts, or to PBCF_REPORT_DIR. A shared install is often
+# read-only, so fall back to the current directory.
+REPORT_DIR="${PBCF_REPORT_DIR:-$SCRIPT_DIR}"
+[ -d "$REPORT_DIR" ] && [ -w "$REPORT_DIR" ] || REPORT_DIR="$PWD"
+REPORT="$REPORT_DIR/regression_report_${LABEL}.md"
 
 # --- portable platform / hardware detection (Linux, macOS/BSD, WSL2) ---
 first_nonempty() { local v; for v in "$@"; do v="$(printf '%s' "$v" | xargs 2>/dev/null)"; [ -n "$v" ] && { printf '%s' "$v"; return; }; done; printf '?'; }
@@ -330,7 +337,7 @@ if bcftools +fill-tags "$WORK/main.vcf.gz" -- -t AN,AC >/dev/null 2>&1; then
   bcftools +fill-tags "$WORK/main.vcf.gz" -Oz -o "$WORK/t11.ser.vcf.gz" -- -t AN,AC 2>/dev/null
   run_cap +fill-tags "$WORK/main.vcf.gz" -Oz -o "$WORK/t11.par.vcf.gz" --p_jobs 4 --p_len 400KB --p_yes -- -t AN,AC
   rc=$?
-  t11par=$(_ran_parallel && echo yes || echo NO)   # informational: see KI-8
+  t11par=$(_ran_parallel && echo yes || echo NO)   # informational: see Limitations in README.md
   ser=$(bcftools view -H "$WORK/t11.ser.vcf.gz" 2>/dev/null | _md5)
   par=$(bcftools view -H "$WORK/t11.par.vcf.gz" 2>/dev/null | _md5)
   # The equality is only evidence if the run actually split into chunks.
@@ -381,7 +388,7 @@ if bcftools +fill-tags "$WORK/main.vcf.gz" -- -t AN,AC >/dev/null 2>&1; then
   bcftools +fill-tags "$WORK/main.vcf.gz" -Oz -o "$WORK/t14.ser.vcf.gz" -- -t AN,AC 2>/dev/null
   run_cap plugin fill-tags "$WORK/main.vcf.gz" -Oz -o "$WORK/t14.par.vcf.gz" --p_jobs 4 --p_len 400KB --p_yes -- -t AN,AC
   rc=$?
-  t14par=$(_ran_parallel && echo yes || echo NO)   # informational: see KI-8
+  t14par=$(_ran_parallel && echo yes || echo NO)   # informational: see Limitations in README.md
   ser=$(bcftools view -H "$WORK/t14.ser.vcf.gz" 2>/dev/null | _md5)
   par=$(bcftools view -H "$WORK/t14.par.vcf.gz" 2>/dev/null | _md5)
   { [ "$rc" = 0 ] && [ -n "$ser" ] && [ "$ser" = "$par" ]; } \
@@ -791,7 +798,7 @@ after=$(bcftools view -H "$mkdir/ca.vcf.gz" 2>/dev/null | wc -l | tr -d ' ')
 # T56 (Local signal-killed worker not treated as success) a worker whose shell is
 # killed by a signal leaves exit-byte 0; it must be classified failed, not
 # completed (which would let a partial chunk be assembled).
-mkstat=$(perl -Ilib -e '
+mkstat=$(perl -I"$SCRIPT_DIR/../lib" -e '
 use PBCFTools::Backend::Local; use File::Temp qw(tempdir);
 my $d=tempdir(CLEANUP=>1);
 my @j=({name=>"k",file=>"$d/k",cmd=>"sh -c \x27kill -9 \$\$\x27",status=>""});
@@ -1934,11 +1941,10 @@ t125c=$(find "$t125d/cnv" -type f 2>/dev/null | wc -l | tr -d ' ')
 # never briefly world-readable; without restoring the staged mode, a cross-device
 # run handed back 0600 where serial and the same-filesystem path give 0644.
 t126alt=""
-for c in /dev/shm /run/shm; do [ -d "$c" ] && [ -w "$c" ] && { t126alt="$c/pbcf_t126.$$"; break; }; done
+for c in $SHM_DIRS; do [ -d "$c" ] && [ -w "$c" ] && { t126alt="$(mktemp -d "$c/pbcf_t126.XXXXXX")"; break; }; done
 if [ -z "$t126alt" ]; then
   skip "T126 cross-device publication preserves output mode (no second filesystem)"
 else
-  mkdir -p "$t126alt"
   t126d="$WORK/t126"; mkdir -p "$t126d"
   ( umask 0022
     bcftools view "$WORK/main.vcf.gz" -Oz -o "$t126d/ser.vcf.gz" 2>/dev/null
@@ -1996,11 +2002,10 @@ t127cb=$(find "$t127d/cb" -type f 2>/dev/null | wc -l | tr -d ' ')
 # Also asserts no sibling scratch file is orphaned, which the text path used to leave
 # behind on an ordinary SIGTERM (not only on SIGKILL, as L7 assumed).
 t128alt=""
-for c in /dev/shm /run/shm; do [ -d "$c" ] && [ -w "$c" ] && { t128alt="$c/pbcf_t128.$$"; break; }; done
+for c in $SHM_DIRS; do [ -d "$c" ] && [ -w "$c" ] && { t128alt="$(mktemp -d "$c/pbcf_t128.XXXXXX")"; break; }; done
 if [ -z "$t128alt" ]; then
   skip "T128 cross-device publish re-checks for signals (no second filesystem)"
 else
-  mkdir -p "$t128alt"
   t128d="$WORK/t128"; mkdir -p "$t128d"
   printf 'PRIOR TEXT RESULT\n' > "$t128d/out.txt"
   t128ck=$(_md5 < "$t128d/out.txt")
@@ -2406,14 +2411,16 @@ fi
     echo "| **speedup** | **${BENCH_SPEEDUP}x** |"
     echo "| output matches serial | ${BENCH_MATCH} |"
   fi
-} > "$REPORT"
+} | cat > "$REPORT.$$"    # cat's status catches a write that fails partway
+REPORT_RC=${PIPESTATUS[1]}
 
 echo
 echo "-------------------------------------------"
 printf "Regression: %d passed, %d failed%s  (%ds)\n" "$PASS" "$FAIL" \
   "$([ "$SKIP" -gt 0 ] && echo ", $SKIP skipped")" "$SECONDS"
-echo "Report written to: $REPORT"
-echo ">> Send this file back for the cross-platform summary."
+# Replace an earlier report only once the new one is complete.
+if [ "$REPORT_RC" = 0 ] && mv -f "$REPORT.$$" "$REPORT"; then echo "Report written to: $REPORT"
+else rm -f "$REPORT.$$"; echo "ERROR: could not write the report: $REPORT" >&2; REPORT_RC=1; fi
 echo "Note: LSF/Slurm cluster quote-escaping (R2) is verified separately; this"
 echo "      suite covers local-mode behavior and correctness invariants."
-[ "$FAIL" = 0 ] || exit 1
+[ "$FAIL" = 0 ] && [ "$REPORT_RC" = 0 ] || exit 1
